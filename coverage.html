@@ -1,0 +1,1225 @@
+
+<!DOCTYPE html>
+<html>
+	<head>
+		<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+		<title>lookhere: Go Coverage Report</title>
+		<style>
+			body {
+				background: black;
+				color: rgb(80, 80, 80);
+			}
+			body, pre, #legend span {
+				font-family: Menlo, monospace;
+				font-weight: bold;
+			}
+			#topbar {
+				background: black;
+				position: fixed;
+				top: 0; left: 0; right: 0;
+				height: 42px;
+				border-bottom: 1px solid rgb(80, 80, 80);
+			}
+			#content {
+				margin-top: 50px;
+			}
+			#nav, #legend {
+				float: left;
+				margin-left: 10px;
+			}
+			#legend {
+				margin-top: 12px;
+			}
+			#nav {
+				margin-top: 10px;
+			}
+			#legend span {
+				margin: 0 5px;
+			}
+			.cov0 { color: rgb(192, 0, 0) }
+.cov1 { color: rgb(128, 128, 128) }
+.cov2 { color: rgb(116, 140, 131) }
+.cov3 { color: rgb(104, 152, 134) }
+.cov4 { color: rgb(92, 164, 137) }
+.cov5 { color: rgb(80, 176, 140) }
+.cov6 { color: rgb(68, 188, 143) }
+.cov7 { color: rgb(56, 200, 146) }
+.cov8 { color: rgb(44, 212, 149) }
+.cov9 { color: rgb(32, 224, 152) }
+.cov10 { color: rgb(20, 236, 155) }
+
+		</style>
+	</head>
+	<body>
+		<div id="topbar">
+			<div id="nav">
+				<select id="files">
+				
+				<option value="file0">github.com/jilio/lookhere/event_buffer.go (100.0%)</option>
+				
+				<option value="file1">github.com/jilio/lookhere/option.go (100.0%)</option>
+				
+				<option value="file2">github.com/jilio/lookhere/remote_store.go (100.0%)</option>
+				
+				<option value="file3">github.com/jilio/lookhere/telemetry_collector.go (100.0%)</option>
+				
+				</select>
+			</div>
+			<div id="legend">
+				<span>not tracked</span>
+			
+				<span class="cov0">not covered</span>
+				<span class="cov8">covered</span>
+			
+			</div>
+		</div>
+		<div id="content">
+		
+		<pre class="file" id="file0" style="display: none">package lookhere
+
+import (
+        "context"
+        "log"
+        "net/http"
+        "sync"
+        "time"
+
+        "connectrpc.com/connect"
+        eventbus "github.com/jilio/ebu"
+        ebuv1 "github.com/jilio/lookhere/gen/ebu/v1"
+        "github.com/jilio/lookhere/gen/ebu/v1/ebuv1connect"
+        "google.golang.org/protobuf/types/known/timestamppb"
+)
+
+const (
+        // DefaultEventBatchSize is the default number of events before flushing
+        DefaultEventBatchSize = 100
+        // DefaultEventFlushInterval is the default time interval between flushes
+        DefaultEventFlushInterval = 10 * time.Millisecond
+        // DefaultEventWorkerPoolSize is the default number of worker goroutines
+        DefaultEventWorkerPoolSize = 10
+        // DefaultEventMaxQueueSize is the default maximum number of pending batches
+        DefaultEventMaxQueueSize = 100
+)
+
+// EventStats contains event buffer health and performance metrics
+type EventStats struct {
+        BatchesSent     int64
+        BatchesFailed   int64
+        BatchesDropped  int64
+        EventsSent      int64
+        EventsDropped   int64
+        LastSuccessTime time.Time
+        LastErrorTime   time.Time
+        LastError       string
+}
+
+// EventBuffer implements the eventbus.EventStore interface
+// and batches events to send to the remote lookhere server.
+type EventBuffer struct {
+        client    ebuv1connect.EventServiceClient
+        apiKey    string
+        batchSize int
+        interval  time.Duration
+
+        mu     sync.Mutex
+        events []*ebuv1.StoredEvent
+        stats  EventStats
+
+        // Worker pool for sending batches
+        batchQueue chan []*ebuv1.StoredEvent
+
+        ctx     context.Context
+        cancel  context.CancelFunc
+        wg      sync.WaitGroup
+        flushWg sync.WaitGroup
+}
+
+// NewEventBuffer creates a new event buffer that sends events
+// to the remote lookhere server in batches.
+func NewEventBuffer(httpClient *http.Client, baseURL, apiKey string) *EventBuffer <span class="cov8" title="1">{
+        ctx, cancel := context.WithCancel(context.Background())
+
+        eb := &amp;EventBuffer{
+                client:     ebuv1connect.NewEventServiceClient(httpClient, baseURL),
+                apiKey:     apiKey,
+                batchSize:  DefaultEventBatchSize,
+                interval:   DefaultEventFlushInterval,
+                events:     make([]*ebuv1.StoredEvent, 0, DefaultEventBatchSize),
+                batchQueue: make(chan []*ebuv1.StoredEvent, DefaultEventMaxQueueSize),
+                ctx:        ctx,
+                cancel:     cancel,
+        }
+
+        // Start worker pool
+        for i := 0; i &lt; DefaultEventWorkerPoolSize; i++ </span><span class="cov8" title="1">{
+                eb.wg.Add(1)
+                go eb.worker()
+        }</span>
+
+        // Start background goroutine to flush events periodically
+        <span class="cov8" title="1">eb.flushWg.Add(1)
+        go eb.flushLoop()
+
+        return eb</span>
+}
+
+// worker processes batches from the queue
+func (eb *EventBuffer) worker() <span class="cov8" title="1">{
+        defer eb.wg.Done()
+        for </span><span class="cov8" title="1">{
+                select </span>{
+                case batch, ok := &lt;-eb.batchQueue:<span class="cov8" title="1">
+                        if !ok </span><span class="cov8" title="1">{
+                                // Channel closed, exit
+                                return
+                        }</span>
+                        <span class="cov8" title="1">eb.sendBatch(batch)</span>
+                case &lt;-eb.ctx.Done():<span class="cov8" title="1">
+                        // Context cancelled, exit immediately
+                        return</span>
+                }
+        }
+}
+
+// flushLoop periodically flushes events to the server
+func (eb *EventBuffer) flushLoop() <span class="cov8" title="1">{
+        defer eb.flushWg.Done()
+        ticker := time.NewTicker(eb.interval)
+        defer ticker.Stop()
+
+        for </span><span class="cov8" title="1">{
+                select </span>{
+                case &lt;-ticker.C:<span class="cov8" title="1">
+                        eb.flush()</span>
+                case &lt;-eb.ctx.Done():<span class="cov8" title="1">
+                        // Final flush before shutdown
+                        eb.flush()
+                        return</span>
+                }
+        }
+}
+
+// flush sends accumulated events to the server
+func (eb *EventBuffer) flush() <span class="cov8" title="1">{
+        eb.mu.Lock()
+        if len(eb.events) == 0 </span><span class="cov8" title="1">{
+                eb.mu.Unlock()
+                return
+        }</span>
+
+        // Take current batch and reset buffer
+        <span class="cov8" title="1">batch := eb.events
+        batchSize := int64(len(batch))
+        eb.events = make([]*ebuv1.StoredEvent, 0, eb.batchSize)
+        eb.mu.Unlock()
+
+        // Send to worker pool (non-blocking with backpressure)
+        select </span>{
+        case eb.batchQueue &lt;- batch:<span class="cov8" title="1"></span>
+                // Successfully queued
+        default:<span class="cov8" title="1">
+                // Queue is full - drop batch and log
+                eb.mu.Lock()
+                eb.stats.BatchesDropped++
+                eb.stats.EventsDropped += batchSize
+                eb.mu.Unlock()
+                log.Printf("lookhere: event queue full, dropping batch of %d events", batchSize)</span>
+        }
+}
+
+// Stats returns a copy of the current event statistics.
+// This method is safe for concurrent use.
+func (eb *EventBuffer) Stats() EventStats <span class="cov8" title="1">{
+        eb.mu.Lock()
+        defer eb.mu.Unlock()
+        return eb.stats
+}</span>
+
+// sendBatch sends a batch of events to the server
+func (eb *EventBuffer) sendBatch(events []*ebuv1.StoredEvent) <span class="cov8" title="1">{
+        ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+        defer cancel()
+
+        // Build SaveEventsRequest
+        req := &amp;ebuv1.SaveEventsRequest{
+                Events: events,
+        }
+
+        // Send request with authorization header
+        request := connect.NewRequest(req)
+        request.Header().Set("Authorization", "Bearer "+eb.apiKey)
+
+        resp, err := eb.client.SaveEvents(ctx, request)
+        if err != nil </span><span class="cov8" title="1">{
+                eb.mu.Lock()
+                eb.stats.BatchesFailed++
+                eb.stats.LastErrorTime = time.Now()
+                eb.stats.LastError = err.Error()
+                eb.mu.Unlock()
+                log.Printf("lookhere: failed to send event batch: %v", err)
+                return
+        }</span>
+
+        // Update success stats
+        <span class="cov8" title="1">eb.mu.Lock()
+        eb.stats.BatchesSent++
+        eb.stats.EventsSent += int64(len(events))
+        eb.stats.LastSuccessTime = time.Now()
+        eb.mu.Unlock()
+
+        // Verify we got positions back
+        if len(resp.Msg.Positions) != len(events) </span><span class="cov8" title="1">{
+                log.Printf("lookhere: warning: received %d positions for %d events",
+                        len(resp.Msg.Positions), len(events))
+        }</span>
+}
+
+// Save implements eventbus.EventStore interface
+func (eb *EventBuffer) Save(ctx context.Context, event *eventbus.StoredEvent) error <span class="cov8" title="1">{
+        eb.mu.Lock()
+        eb.events = append(eb.events, &amp;ebuv1.StoredEvent{
+                Position:  event.Position,
+                Type:      event.Type,
+                Data:      event.Data,
+                Timestamp: timestamppb.New(event.Timestamp),
+        })
+
+        // Flush if batch size reached
+        if len(eb.events) &gt;= eb.batchSize </span><span class="cov8" title="1">{
+                batch := eb.events
+                batchSize := int64(len(batch))
+                eb.events = make([]*ebuv1.StoredEvent, 0, eb.batchSize)
+                eb.mu.Unlock()
+
+                // Send to worker pool (non-blocking with backpressure)
+                select </span>{
+                case eb.batchQueue &lt;- batch:<span class="cov8" title="1"></span>
+                        // Successfully queued
+                default:<span class="cov8" title="1">
+                        // Queue is full - drop batch and log
+                        eb.mu.Lock()
+                        eb.stats.BatchesDropped++
+                        eb.stats.EventsDropped += batchSize
+                        eb.mu.Unlock()
+                        log.Printf("lookhere: event queue full, dropping batch of %d events", batchSize)</span>
+                }
+                <span class="cov8" title="1">return nil</span>
+        }
+        <span class="cov8" title="1">eb.mu.Unlock()
+        return nil</span>
+}
+
+// Load implements eventbus.EventStore interface
+func (eb *EventBuffer) Load(ctx context.Context, from, to int64) ([]*eventbus.StoredEvent, error) <span class="cov8" title="1">{
+        // Flush any pending events before loading
+        eb.flush()
+
+        req := connect.NewRequest(&amp;ebuv1.LoadEventsRequest{
+                From: from,
+                To:   to,
+        })
+        req.Header().Set("Authorization", "Bearer "+eb.apiKey)
+
+        resp, err := eb.client.LoadEvents(ctx, req)
+        if err != nil </span><span class="cov8" title="1">{
+                return nil, err
+        }</span>
+
+        <span class="cov8" title="1">events := make([]*eventbus.StoredEvent, len(resp.Msg.Events))
+        for i, e := range resp.Msg.Events </span><span class="cov8" title="1">{
+                events[i] = &amp;eventbus.StoredEvent{
+                        Position:  e.Position,
+                        Type:      e.Type,
+                        Data:      e.Data,
+                        Timestamp: e.Timestamp.AsTime(),
+                }
+        }</span>
+
+        <span class="cov8" title="1">return events, nil</span>
+}
+
+// GetPosition implements eventbus.EventStore interface
+func (eb *EventBuffer) GetPosition(ctx context.Context) (int64, error) <span class="cov8" title="1">{
+        // Flush any pending events before getting position
+        eb.flush()
+
+        req := connect.NewRequest(&amp;ebuv1.GetPositionRequest{})
+        req.Header().Set("Authorization", "Bearer "+eb.apiKey)
+
+        resp, err := eb.client.GetPosition(ctx, req)
+        if err != nil </span><span class="cov8" title="1">{
+                return 0, err
+        }</span>
+
+        <span class="cov8" title="1">return resp.Msg.Position, nil</span>
+}
+
+// SaveSubscriptionPosition implements eventbus.EventStore interface
+func (eb *EventBuffer) SaveSubscriptionPosition(ctx context.Context, subscriptionID string, position int64) error <span class="cov8" title="1">{
+        req := connect.NewRequest(&amp;ebuv1.SaveSubscriptionPositionRequest{
+                SubscriptionId: subscriptionID,
+                Position:       position,
+        })
+        req.Header().Set("Authorization", "Bearer "+eb.apiKey)
+
+        _, err := eb.client.SaveSubscriptionPosition(ctx, req)
+        return err
+}</span>
+
+// LoadSubscriptionPosition implements eventbus.EventStore interface
+func (eb *EventBuffer) LoadSubscriptionPosition(ctx context.Context, subscriptionID string) (int64, error) <span class="cov8" title="1">{
+        req := connect.NewRequest(&amp;ebuv1.LoadSubscriptionPositionRequest{
+                SubscriptionId: subscriptionID,
+        })
+        req.Header().Set("Authorization", "Bearer "+eb.apiKey)
+
+        resp, err := eb.client.LoadSubscriptionPosition(ctx, req)
+        if err != nil </span><span class="cov8" title="1">{
+                return 0, err
+        }</span>
+
+        <span class="cov8" title="1">return resp.Msg.Position, nil</span>
+}
+
+// Close stops the event buffer and flushes remaining events
+func (eb *EventBuffer) Close() error <span class="cov8" title="1">{
+        // Cancel context - this triggers final flush in flushLoop and stops workers
+        eb.cancel()
+
+        // Wait for flushLoop to finish (it will do final flush)
+        eb.flushWg.Wait()
+
+        // Wait for workers to exit
+        eb.wg.Wait()
+
+        // Drain any remaining batches in the queue
+        for </span><span class="cov8" title="1">{
+                select </span>{
+                case batch := &lt;-eb.batchQueue:<span class="cov8" title="1">
+                        eb.sendBatch(batch)</span>
+                default:<span class="cov8" title="1">
+                        // Queue is empty
+                        close(eb.batchQueue)
+                        return nil</span>
+                }
+        }
+}
+</pre>
+		
+		<pre class="file" id="file1" style="display: none">package lookhere
+
+import (
+        "crypto/tls"
+        "fmt"
+        "net/http"
+        "net/url"
+        "strings"
+        "time"
+
+        eventbus "github.com/jilio/ebu"
+)
+
+// ValidateDSN validates a DSN without creating an option.
+// Use this to validate DSNs before passing them to WithCloud or MustWithCloud.
+//
+// Returns nil if the DSN is valid, or an error describing what's wrong.
+//
+// Example:
+//
+//        if err := lookhere.ValidateDSN(dsn); err != nil {
+//            log.Fatalf("invalid DSN: %v", err)
+//        }
+//        bus := eventbus.New(lookhere.WithCloud(dsn))
+func ValidateDSN(dsn string) error <span class="cov8" title="1">{
+        _, _, _, err := parseDSN(dsn)
+        return err
+}</span>
+
+// WithCloud returns an eventbus option that configures the EventBus to use
+// a remote LOOKHERE cloud storage backend with automatic telemetry collection.
+//
+// The DSN format is: grpc://api-key@host?telemetry=true|false
+//
+// By default, telemetry is enabled and sends observability metrics to the
+// lookhere SaaS platform. To disable telemetry, add ?telemetry=false to the DSN.
+//
+// IMPORTANT: This function panics if the DSN is invalid. For error handling,
+// use ValidateDSN() first, or use this in contexts where panic is acceptable
+// (e.g., initialization code with hardcoded DSNs).
+//
+// Example with validation:
+//
+//        if err := lookhere.ValidateDSN(dsn); err != nil {
+//            return fmt.Errorf("invalid DSN: %w", err)
+//        }
+//        bus := eventbus.New(lookhere.WithCloud(dsn))
+//        defer bus.Shutdown(context.Background())
+//
+// Example without validation (panics on invalid DSN):
+//
+//        bus := eventbus.New(
+//            lookhere.WithCloud("grpc://V1StGXR8_Z5jdHi6B-myT@lookhere.tech"),
+//        )
+//        defer bus.Shutdown(context.Background())
+//
+// To disable telemetry:
+//
+//        bus := eventbus.New(
+//            lookhere.WithCloud("grpc://V1StGXR8_Z5jdHi6B-myT@lookhere.tech?telemetry=false"),
+//        )
+func WithCloud(dsn string) eventbus.Option <span class="cov8" title="1">{
+        // Parse DSN upfront (will panic if invalid)
+        apiKey, host, telemetryEnabled, err := parseDSN(dsn)
+        if err != nil </span><span class="cov8" title="1">{
+                panic(fmt.Sprintf("lookhere.WithCloud: invalid DSN: %v", err))</span>
+        }
+
+        // Create shared HTTP client for both store and telemetry
+        <span class="cov8" title="1">httpClient := createHTTPClient()
+
+        // Create buffered EventStore (with batching)
+        store := NewEventBuffer(httpClient, host, apiKey)
+
+        // Return composite option
+        return func(bus *eventbus.EventBus) </span><span class="cov8" title="1">{
+                // Set the store
+                eventbus.WithStore(store)(bus)
+
+                // Enable telemetry if not disabled
+                if telemetryEnabled </span><span class="cov8" title="1">{
+                        collector := NewTelemetryCollector(httpClient, host, apiKey)
+                        eventbus.WithObservability(collector)(bus)
+                }</span>
+        }
+}
+
+// createHTTPClient creates a secure HTTP client with proper defaults
+func createHTTPClient() *http.Client <span class="cov8" title="1">{
+        return &amp;http.Client{
+                Timeout: 30 * time.Second, // Overall request timeout
+                Transport: &amp;http.Transport{
+                        MaxIdleConns:          100,              // Maximum idle connections
+                        MaxIdleConnsPerHost:   10,               // Maximum idle connections per host
+                        IdleConnTimeout:       90 * time.Second, // How long idle connections stay open
+                        TLSHandshakeTimeout:   10 * time.Second, // TLS handshake timeout
+                        ResponseHeaderTimeout: 10 * time.Second, // Time to wait for response headers
+                        TLSClientConfig: &amp;tls.Config{
+                                MinVersion: tls.VersionTLS12, // Enforce TLS 1.2+
+                        },
+                },
+        }
+}</span>
+
+// parseDSN parses a DSN in the format grpc://api-key@host?telemetry=true|false
+func parseDSN(dsn string) (apiKey, host string, telemetryEnabled bool, err error) <span class="cov8" title="1">{
+        // Parse as URL
+        u, err := url.Parse(dsn)
+        if err != nil </span><span class="cov8" title="1">{
+                return "", "", false, fmt.Errorf("invalid DSN: %w", err)
+        }</span>
+
+        // Check scheme
+        <span class="cov8" title="1">if u.Scheme != "grpc" </span><span class="cov8" title="1">{
+                return "", "", false, fmt.Errorf("invalid scheme: expected grpc, got %s", u.Scheme)
+        }</span>
+
+        // Extract API key from user info
+        <span class="cov8" title="1">if u.User == nil || u.User.Username() == "" </span><span class="cov8" title="1">{
+                return "", "", false, fmt.Errorf("missing API key in DSN")
+        }</span>
+
+        <span class="cov8" title="1">apiKey = u.User.Username()
+
+        // Extract host
+        host = u.Host
+        if host == "" </span><span class="cov8" title="1">{
+                return "", "", false, fmt.Errorf("missing host in DSN")
+        }</span>
+
+        // Check telemetry query parameter (default: enabled)
+        <span class="cov8" title="1">telemetryEnabled = true
+        if telemetryParam := u.Query().Get("telemetry"); telemetryParam != "" </span><span class="cov8" title="1">{
+                telemetryEnabled = telemetryParam != "false"
+        }</span>
+
+        // Add scheme for HTTP client
+        <span class="cov8" title="1">if !strings.HasPrefix(host, "http://") &amp;&amp; !strings.HasPrefix(host, "https://") </span><span class="cov8" title="1">{
+                // Use http:// for localhost, https:// for everything else
+                if strings.HasPrefix(host, "localhost:") || strings.HasPrefix(host, "127.0.0.1:") </span><span class="cov8" title="1">{
+                        host = "http://" + host
+                }</span> else<span class="cov8" title="1"> {
+                        host = "https://" + host
+                }</span>
+        }
+
+        <span class="cov8" title="1">return apiKey, host, telemetryEnabled, nil</span>
+}
+</pre>
+		
+		<pre class="file" id="file2" style="display: none">package lookhere
+
+import (
+        "context"
+        "crypto/tls"
+        "fmt"
+        "net/http"
+        "time"
+
+        "connectrpc.com/connect"
+        eventbus "github.com/jilio/ebu"
+        ebuv1 "github.com/jilio/lookhere/gen/ebu/v1"
+        "github.com/jilio/lookhere/gen/ebu/v1/ebuv1connect"
+        "google.golang.org/protobuf/types/known/timestamppb"
+)
+
+// RemoteStore implements eventbus.EventStore by delegating to a remote LOOKHERE server
+type RemoteStore struct {
+        client ebuv1connect.EventServiceClient
+        apiKey string
+}
+
+// NewRemoteStore creates a new remote EventStore client with secure defaults
+// Deprecated: Use NewRemoteStoreWithClient to share HTTP client configuration
+func NewRemoteStore(host, apiKey string) *RemoteStore <span class="cov8" title="1">{
+        httpClient := &amp;http.Client{
+                Timeout: 30 * time.Second, // Overall request timeout
+                Transport: &amp;http.Transport{
+                        MaxIdleConns:          100,              // Maximum idle connections
+                        MaxIdleConnsPerHost:   10,               // Maximum idle connections per host
+                        IdleConnTimeout:       90 * time.Second, // How long idle connections stay open
+                        TLSHandshakeTimeout:   10 * time.Second, // TLS handshake timeout
+                        ResponseHeaderTimeout: 10 * time.Second, // Time to wait for response headers
+                        TLSClientConfig: &amp;tls.Config{
+                                MinVersion: tls.VersionTLS12, // Enforce TLS 1.2+
+                        },
+                },
+        }
+        return NewRemoteStoreWithClient(httpClient, host, apiKey)
+}</span>
+
+// NewRemoteStoreWithClient creates a new remote EventStore client with a provided HTTP client
+func NewRemoteStoreWithClient(httpClient *http.Client, host, apiKey string) *RemoteStore <span class="cov8" title="1">{
+        client := ebuv1connect.NewEventServiceClient(httpClient, host)
+
+        return &amp;RemoteStore{
+                client: client,
+                apiKey: apiKey,
+        }
+}</span>
+
+// Save saves a single event to the remote storage
+func (r *RemoteStore) Save(ctx context.Context, event *eventbus.StoredEvent) error <span class="cov8" title="1">{
+        req := connect.NewRequest(&amp;ebuv1.SaveEventRequest{
+                Event: &amp;ebuv1.StoredEvent{
+                        Position:  event.Position,
+                        Type:      event.Type,
+                        Data:      event.Data,
+                        Timestamp: timestamppb.New(event.Timestamp),
+                },
+        })
+
+        // Add authorization header
+        req.Header().Set("Authorization", "Bearer "+r.apiKey)
+
+        resp, err := r.client.SaveEvent(ctx, req)
+        if err != nil </span><span class="cov8" title="1">{
+                return fmt.Errorf("save event: %w", err)
+        }</span>
+
+        // Update position from server response
+        <span class="cov8" title="1">event.Position = resp.Msg.Position
+
+        return nil</span>
+}
+
+// Load loads events from remote storage within a position range
+func (r *RemoteStore) Load(ctx context.Context, from, to int64) ([]*eventbus.StoredEvent, error) <span class="cov8" title="1">{
+        req := connect.NewRequest(&amp;ebuv1.LoadEventsRequest{
+                From: from,
+                To:   to,
+        })
+
+        // Add authorization header
+        req.Header().Set("Authorization", "Bearer "+r.apiKey)
+
+        resp, err := r.client.LoadEvents(ctx, req)
+        if err != nil </span><span class="cov8" title="1">{
+                return nil, fmt.Errorf("load events: %w", err)
+        }</span>
+
+        // Convert proto events to StoredEvents
+        <span class="cov8" title="1">events := make([]*eventbus.StoredEvent, len(resp.Msg.Events))
+        for i, protoEvent := range resp.Msg.Events </span><span class="cov8" title="1">{
+                events[i] = &amp;eventbus.StoredEvent{
+                        Position:  protoEvent.Position,
+                        Type:      protoEvent.Type,
+                        Data:      protoEvent.Data,
+                        Timestamp: protoEvent.Timestamp.AsTime(),
+                }
+        }</span>
+
+        <span class="cov8" title="1">return events, nil</span>
+}
+
+// GetPosition returns the current position (highest event number) from remote storage
+func (r *RemoteStore) GetPosition(ctx context.Context) (int64, error) <span class="cov8" title="1">{
+        req := connect.NewRequest(&amp;ebuv1.GetPositionRequest{})
+
+        // Add authorization header
+        req.Header().Set("Authorization", "Bearer "+r.apiKey)
+
+        resp, err := r.client.GetPosition(ctx, req)
+        if err != nil </span><span class="cov8" title="1">{
+                return 0, fmt.Errorf("get position: %w", err)
+        }</span>
+
+        <span class="cov8" title="1">return resp.Msg.Position, nil</span>
+}
+
+// SaveSubscriptionPosition saves a subscription's position to remote storage
+func (r *RemoteStore) SaveSubscriptionPosition(ctx context.Context, subscriptionID string, position int64) error <span class="cov8" title="1">{
+        req := connect.NewRequest(&amp;ebuv1.SaveSubscriptionPositionRequest{
+                SubscriptionId: subscriptionID,
+                Position:       position,
+        })
+
+        // Add authorization header
+        req.Header().Set("Authorization", "Bearer "+r.apiKey)
+
+        _, err := r.client.SaveSubscriptionPosition(ctx, req)
+        if err != nil </span><span class="cov8" title="1">{
+                return fmt.Errorf("save subscription position: %w", err)
+        }</span>
+
+        <span class="cov8" title="1">return nil</span>
+}
+
+// LoadSubscriptionPosition loads a subscription's saved position from remote storage
+func (r *RemoteStore) LoadSubscriptionPosition(ctx context.Context, subscriptionID string) (int64, error) <span class="cov8" title="1">{
+        req := connect.NewRequest(&amp;ebuv1.LoadSubscriptionPositionRequest{
+                SubscriptionId: subscriptionID,
+        })
+
+        // Add authorization header
+        req.Header().Set("Authorization", "Bearer "+r.apiKey)
+
+        resp, err := r.client.LoadSubscriptionPosition(ctx, req)
+        if err != nil </span><span class="cov8" title="1">{
+                return 0, fmt.Errorf("load subscription position: %w", err)
+        }</span>
+
+        <span class="cov8" title="1">return resp.Msg.Position, nil</span>
+}
+
+// Ensure RemoteStore implements eventbus.EventStore
+var _ eventbus.EventStore = (*RemoteStore)(nil)
+</pre>
+		
+		<pre class="file" id="file3" style="display: none">package lookhere
+
+import (
+        "context"
+        "crypto/rand"
+        "log"
+        "net/http"
+        "sync"
+        "time"
+
+        "connectrpc.com/connect"
+        ebuv1 "github.com/jilio/lookhere/gen/ebu/v1"
+        "github.com/jilio/lookhere/gen/ebu/v1/ebuv1connect"
+)
+
+// Context keys for tracking spans
+type publishStartKey struct{}
+type handlerStartKey struct{}
+type persistStartKey struct{}
+
+// publishMeta stores publish metadata in context
+type publishMeta struct {
+        start   time.Time
+        traceID []byte
+        spanID  []byte
+}
+
+// handlerMeta stores handler metadata in context
+type handlerMeta struct {
+        start     time.Time
+        eventType string
+        async     bool
+        traceID   []byte
+        spanID    []byte
+}
+
+// persistMeta stores persist metadata in context
+type persistMeta struct {
+        start     time.Time
+        eventType string
+        position  int64
+        traceID   []byte
+        spanID    []byte
+}
+
+const (
+        // DefaultBatchSize is the default number of metrics before flushing
+        DefaultBatchSize = 100
+        // DefaultFlushInterval is the default time interval between flushes
+        DefaultFlushInterval = 10 * time.Second
+        // DefaultWorkerPoolSize is the default number of worker goroutines
+        DefaultWorkerPoolSize = 10
+        // DefaultMaxQueueSize is the default maximum number of pending batches
+        DefaultMaxQueueSize = 100
+)
+
+// TelemetryStats contains telemetry health and performance metrics
+type TelemetryStats struct {
+        BatchesSent     int64
+        BatchesFailed   int64
+        BatchesDropped  int64
+        SpansSent       int64
+        SpansDropped    int64
+        LastSuccessTime time.Time
+        LastErrorTime   time.Time
+        LastError       string
+}
+
+// TelemetryCollector implements the eventbus.Observability interface
+// and batches OTLP spans to send to the remote lookhere server.
+type TelemetryCollector struct {
+        client    ebuv1connect.EventServiceClient
+        apiKey    string
+        batchSize int
+        interval  time.Duration
+
+        mu    sync.Mutex
+        spans []*ebuv1.Span
+        stats TelemetryStats
+
+        // Worker pool for sending batches
+        batchQueue chan []*ebuv1.Span
+
+        ctx    context.Context
+        cancel context.CancelFunc
+        wg     sync.WaitGroup
+}
+
+// NewTelemetryCollector creates a new telemetry collector that sends OTLP spans
+// to the remote lookhere server.
+func NewTelemetryCollector(httpClient *http.Client, baseURL, apiKey string) *TelemetryCollector <span class="cov8" title="1">{
+        ctx, cancel := context.WithCancel(context.Background())
+
+        tc := &amp;TelemetryCollector{
+                client:     ebuv1connect.NewEventServiceClient(httpClient, baseURL),
+                apiKey:     apiKey,
+                batchSize:  DefaultBatchSize,
+                interval:   DefaultFlushInterval,
+                spans:      make([]*ebuv1.Span, 0, DefaultBatchSize),
+                batchQueue: make(chan []*ebuv1.Span, DefaultMaxQueueSize),
+                ctx:        ctx,
+                cancel:     cancel,
+        }
+
+        // Start worker pool
+        for i := 0; i &lt; DefaultWorkerPoolSize; i++ </span><span class="cov8" title="1">{
+                tc.wg.Add(1)
+                go tc.worker()
+        }</span>
+
+        // Start background goroutine to flush spans periodically
+        <span class="cov8" title="1">tc.wg.Add(1)
+        go tc.flushLoop()
+
+        return tc</span>
+}
+
+// worker processes batches from the queue
+func (tc *TelemetryCollector) worker() <span class="cov8" title="1">{
+        defer tc.wg.Done()
+        for </span><span class="cov8" title="1">{
+                select </span>{
+                case batch := &lt;-tc.batchQueue:<span class="cov8" title="1">
+                        tc.sendBatch(batch)</span>
+                case &lt;-tc.ctx.Done():<span class="cov8" title="1">
+                        return</span>
+                }
+        }
+}
+
+// flushLoop periodically flushes spans to the server
+func (tc *TelemetryCollector) flushLoop() <span class="cov8" title="1">{
+        defer tc.wg.Done()
+        ticker := time.NewTicker(tc.interval)
+        defer ticker.Stop()
+
+        for </span><span class="cov8" title="1">{
+                select </span>{
+                case &lt;-ticker.C:<span class="cov8" title="1">
+                        tc.flush()</span>
+                case &lt;-tc.ctx.Done():<span class="cov8" title="1">
+                        // Final flush before shutdown
+                        tc.flush()
+                        return</span>
+                }
+        }
+}
+
+// flush sends accumulated spans to the server
+func (tc *TelemetryCollector) flush() <span class="cov8" title="1">{
+        tc.mu.Lock()
+        if len(tc.spans) == 0 </span><span class="cov8" title="1">{
+                tc.mu.Unlock()
+                return
+        }</span>
+
+        // Take current batch and reset buffer
+        <span class="cov8" title="1">batch := tc.spans
+        batchSize := int64(len(batch))
+        tc.spans = make([]*ebuv1.Span, 0, tc.batchSize)
+        tc.mu.Unlock()
+
+        // Send to worker pool (non-blocking with backpressure)
+        select </span>{
+        case tc.batchQueue &lt;- batch:<span class="cov8" title="1"></span>
+                // Successfully queued
+        default:<span class="cov8" title="1">
+                // Queue is full - drop batch and log
+                tc.mu.Lock()
+                tc.stats.BatchesDropped++
+                tc.stats.SpansDropped += batchSize
+                tc.mu.Unlock()
+                log.Printf("lookhere: telemetry queue full, dropping batch of %d spans", batchSize)</span>
+        }
+}
+
+// Stats returns a copy of the current telemetry statistics.
+// This method is safe for concurrent use.
+func (tc *TelemetryCollector) Stats() TelemetryStats <span class="cov8" title="1">{
+        tc.mu.Lock()
+        defer tc.mu.Unlock()
+        return tc.stats
+}</span>
+
+// sendBatch sends a batch of OTLP spans to the server
+func (tc *TelemetryCollector) sendBatch(spans []*ebuv1.Span) <span class="cov8" title="1">{
+        ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+        defer cancel()
+
+        // Build OTLP ExportTraceServiceRequest
+        req := &amp;ebuv1.ExportTraceServiceRequest{
+                ResourceSpans: []*ebuv1.ResourceSpans{
+                        {
+                                Resource: &amp;ebuv1.Resource{
+                                        Attributes: []*ebuv1.KeyValue{
+                                                {
+                                                        Key: "service.name",
+                                                        Value: &amp;ebuv1.AnyValue{
+                                                                Value: &amp;ebuv1.AnyValue_StringValue{
+                                                                        StringValue: "ebu",
+                                                                },
+                                                        },
+                                                },
+                                        },
+                                },
+                                ScopeSpans: []*ebuv1.ScopeSpans{
+                                        {
+                                                Scope: &amp;ebuv1.InstrumentationScope{
+                                                        Name:    "github.com/jilio/lookhere",
+                                                        Version: "1.0.0",
+                                                },
+                                                Spans: spans,
+                                        },
+                                },
+                        },
+                },
+        }
+
+        // Send request with authorization header
+        request := connect.NewRequest(req)
+        request.Header().Set("Authorization", "Bearer "+tc.apiKey)
+
+        resp, err := tc.client.ExportTrace(ctx, request)
+        if err != nil </span><span class="cov8" title="1">{
+                tc.mu.Lock()
+                tc.stats.BatchesFailed++
+                tc.stats.LastErrorTime = time.Now()
+                tc.stats.LastError = err.Error()
+                tc.mu.Unlock()
+                log.Printf("lookhere: failed to send OTLP traces: %v", err)
+                return
+        }</span>
+
+        // Update success stats
+        <span class="cov8" title="1">tc.mu.Lock()
+        tc.stats.BatchesSent++
+        tc.stats.SpansSent += int64(len(spans))
+        tc.stats.LastSuccessTime = time.Now()
+        tc.mu.Unlock()
+
+        // Log any partial failures
+        if resp.Msg.PartialSuccess != nil &amp;&amp; resp.Msg.PartialSuccess.RejectedSpans &gt; 0 </span><span class="cov8" title="1">{
+                log.Printf("lookhere: %d spans rejected: %s",
+                        resp.Msg.PartialSuccess.RejectedSpans,
+                        resp.Msg.PartialSuccess.ErrorMessage)
+        }</span>
+}
+
+// generateTraceID generates a random 16-byte trace ID
+func generateTraceID() []byte <span class="cov8" title="1">{
+        traceID := make([]byte, 16)
+        _, _ = rand.Read(traceID)
+        return traceID
+}</span>
+
+// generateSpanID generates a random 8-byte span ID
+func generateSpanID() []byte <span class="cov8" title="1">{
+        spanID := make([]byte, 8)
+        _, _ = rand.Read(spanID)
+        return spanID
+}</span>
+
+// addSpan adds a span to the buffer and flushes if batch size is reached
+func (tc *TelemetryCollector) addSpan(span *ebuv1.Span) <span class="cov8" title="1">{
+        tc.mu.Lock()
+        tc.spans = append(tc.spans, span)
+
+        // Flush if batch size reached
+        if len(tc.spans) &gt;= tc.batchSize </span><span class="cov8" title="1">{
+                batch := tc.spans
+                batchSize := int64(len(batch))
+                tc.spans = make([]*ebuv1.Span, 0, tc.batchSize)
+                tc.mu.Unlock()
+
+                // Send to worker pool (non-blocking with backpressure)
+                select </span>{
+                case tc.batchQueue &lt;- batch:<span class="cov8" title="1"></span>
+                        // Successfully queued
+                default:<span class="cov8" title="1">
+                        // Queue is full - drop batch and log
+                        tc.mu.Lock()
+                        tc.stats.BatchesDropped++
+                        tc.stats.SpansDropped += batchSize
+                        tc.mu.Unlock()
+                        log.Printf("lookhere: telemetry queue full, dropping batch of %d spans", batchSize)</span>
+                }
+                <span class="cov8" title="1">return</span>
+        }
+        <span class="cov8" title="1">tc.mu.Unlock()</span>
+}
+
+// Close stops the telemetry collector and flushes remaining metrics
+func (tc *TelemetryCollector) Close() error <span class="cov8" title="1">{
+        tc.cancel()
+        tc.wg.Wait()
+        return nil
+}</span>
+
+// OnPublishStart is called when an event publish starts
+func (tc *TelemetryCollector) OnPublishStart(ctx context.Context, eventType string) context.Context <span class="cov8" title="1">{
+        return context.WithValue(ctx, publishStartKey{}, &amp;publishMeta{
+                start:   time.Now(),
+                traceID: generateTraceID(),
+                spanID:  generateSpanID(),
+        })
+}</span>
+
+// OnPublishComplete is called when an event publish completes
+func (tc *TelemetryCollector) OnPublishComplete(ctx context.Context, eventType string) <span class="cov8" title="1">{
+        meta, ok := ctx.Value(publishStartKey{}).(*publishMeta)
+        if !ok </span><span class="cov8" title="1">{
+                return
+        }</span>
+
+        <span class="cov8" title="1">endTime := time.Now()
+        tc.addSpan(&amp;ebuv1.Span{
+                TraceId:           meta.traceID,
+                SpanId:            meta.spanID,
+                Name:              "ebu.publish",
+                Kind:              ebuv1.SpanKind_SPAN_KIND_INTERNAL,
+                StartTimeUnixNano: uint64(meta.start.UnixNano()),
+                EndTimeUnixNano:   uint64(endTime.UnixNano()),
+                Attributes: []*ebuv1.KeyValue{
+                        {
+                                Key: "event.type",
+                                Value: &amp;ebuv1.AnyValue{
+                                        Value: &amp;ebuv1.AnyValue_StringValue{
+                                                StringValue: eventType,
+                                        },
+                                },
+                        },
+                },
+                Status: &amp;ebuv1.Status{
+                        Code: ebuv1.StatusCode_STATUS_CODE_OK,
+                },
+        })</span>
+}
+
+// OnHandlerStart is called when an event handler starts
+func (tc *TelemetryCollector) OnHandlerStart(ctx context.Context, eventType string, async bool) context.Context <span class="cov8" title="1">{
+        return context.WithValue(ctx, handlerStartKey{}, &amp;handlerMeta{
+                start:     time.Now(),
+                eventType: eventType,
+                async:     async,
+                traceID:   generateTraceID(),
+                spanID:    generateSpanID(),
+        })
+}</span>
+
+// OnHandlerComplete is called when an event handler completes
+func (tc *TelemetryCollector) OnHandlerComplete(ctx context.Context, duration time.Duration, err error) <span class="cov8" title="1">{
+        meta, ok := ctx.Value(handlerStartKey{}).(*handlerMeta)
+        if !ok </span><span class="cov8" title="1">{
+                return
+        }</span>
+
+        <span class="cov8" title="1">endTime := time.Now()
+
+        // Build attributes
+        attrs := []*ebuv1.KeyValue{
+                {
+                        Key: "event.type",
+                        Value: &amp;ebuv1.AnyValue{
+                                Value: &amp;ebuv1.AnyValue_StringValue{
+                                        StringValue: meta.eventType,
+                                },
+                        },
+                },
+                {
+                        Key: "handler.async",
+                        Value: &amp;ebuv1.AnyValue{
+                                Value: &amp;ebuv1.AnyValue_BoolValue{
+                                        BoolValue: meta.async,
+                                },
+                        },
+                },
+        }
+
+        // Determine status
+        status := &amp;ebuv1.Status{
+                Code: ebuv1.StatusCode_STATUS_CODE_OK,
+        }
+        if err != nil </span><span class="cov8" title="1">{
+                status.Code = ebuv1.StatusCode_STATUS_CODE_ERROR
+                status.Message = err.Error()
+                attrs = append(attrs, &amp;ebuv1.KeyValue{
+                        Key: "error",
+                        Value: &amp;ebuv1.AnyValue{
+                                Value: &amp;ebuv1.AnyValue_StringValue{
+                                        StringValue: err.Error(),
+                                },
+                        },
+                })
+        }</span>
+
+        <span class="cov8" title="1">tc.addSpan(&amp;ebuv1.Span{
+                TraceId:           meta.traceID,
+                SpanId:            meta.spanID,
+                Name:              "ebu.handler",
+                Kind:              ebuv1.SpanKind_SPAN_KIND_INTERNAL,
+                StartTimeUnixNano: uint64(meta.start.UnixNano()),
+                EndTimeUnixNano:   uint64(endTime.UnixNano()),
+                Attributes:        attrs,
+                Status:            status,
+        })</span>
+}
+
+// OnPersistStart is called when event persistence starts
+func (tc *TelemetryCollector) OnPersistStart(ctx context.Context, eventType string, position int64) context.Context <span class="cov8" title="1">{
+        return context.WithValue(ctx, persistStartKey{}, &amp;persistMeta{
+                start:     time.Now(),
+                eventType: eventType,
+                position:  position,
+                traceID:   generateTraceID(),
+                spanID:    generateSpanID(),
+        })
+}</span>
+
+// OnPersistComplete is called when event persistence completes
+func (tc *TelemetryCollector) OnPersistComplete(ctx context.Context, duration time.Duration, err error) <span class="cov8" title="1">{
+        meta, ok := ctx.Value(persistStartKey{}).(*persistMeta)
+        if !ok </span><span class="cov8" title="1">{
+                return
+        }</span>
+
+        <span class="cov8" title="1">endTime := time.Now()
+
+        // Build attributes
+        attrs := []*ebuv1.KeyValue{
+                {
+                        Key: "event.type",
+                        Value: &amp;ebuv1.AnyValue{
+                                Value: &amp;ebuv1.AnyValue_StringValue{
+                                        StringValue: meta.eventType,
+                                },
+                        },
+                },
+                {
+                        Key: "event.position",
+                        Value: &amp;ebuv1.AnyValue{
+                                Value: &amp;ebuv1.AnyValue_IntValue{
+                                        IntValue: meta.position,
+                                },
+                        },
+                },
+        }
+
+        // Determine status
+        status := &amp;ebuv1.Status{
+                Code: ebuv1.StatusCode_STATUS_CODE_OK,
+        }
+        if err != nil </span><span class="cov8" title="1">{
+                status.Code = ebuv1.StatusCode_STATUS_CODE_ERROR
+                status.Message = err.Error()
+                attrs = append(attrs, &amp;ebuv1.KeyValue{
+                        Key: "error",
+                        Value: &amp;ebuv1.AnyValue{
+                                Value: &amp;ebuv1.AnyValue_StringValue{
+                                        StringValue: err.Error(),
+                                },
+                        },
+                })
+        }</span>
+
+        <span class="cov8" title="1">tc.addSpan(&amp;ebuv1.Span{
+                TraceId:           meta.traceID,
+                SpanId:            meta.spanID,
+                Name:              "ebu.persist",
+                Kind:              ebuv1.SpanKind_SPAN_KIND_INTERNAL,
+                StartTimeUnixNano: uint64(meta.start.UnixNano()),
+                EndTimeUnixNano:   uint64(endTime.UnixNano()),
+                Attributes:        attrs,
+                Status:            status,
+        })</span>
+}
+</pre>
+		
+		</div>
+	</body>
+	<script>
+	(function() {
+		var files = document.getElementById('files');
+		var visible;
+		files.addEventListener('change', onChange, false);
+		function select(part) {
+			if (visible)
+				visible.style.display = 'none';
+			visible = document.getElementById(part);
+			if (!visible)
+				return;
+			files.value = part;
+			visible.style.display = 'block';
+			location.hash = part;
+		}
+		function onChange() {
+			select(files.value);
+			window.scrollTo(0, 0);
+		}
+		if (location.hash != "") {
+			select(location.hash.substr(1));
+		}
+		if (!visible) {
+			select("file0");
+		}
+	})();
+	</script>
+</html>
